@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +23,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -48,6 +50,7 @@ class BanglaVoiceImeService : InputMethodService() {
     private lateinit var vmodeDropdown: LinearLayout
     private lateinit var toolsPanel: LinearLayout
     private lateinit var clipboardPanel: LinearLayout
+    private lateinit var diacriticBar: LinearLayout
     private lateinit var keysContainer: LinearLayout
     private lateinit var voiceStatusText: TextView
     private var customTypeface: Typeface? = null
@@ -55,10 +58,15 @@ class BanglaVoiceImeService : InputMethodService() {
     private var activeLang = "bn"
     private var layer = "alpha" // alpha, numpad, sym
     private var isShift = false
+    private var activeConsonant: String? = null
+    private var diacriticBarOpen = false
+    private var bnRow1Buttons = mutableListOf<Button>()
+    private var bnRiButton: Button? = null
     private var voiceMode = "bn"
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListening = false
     private var continuousVoice = false
+    private var isVoiceHeld = false
     private var toolsOpen = false
     private var clipOpen = false
     private var vmodeMenuOpen = false
@@ -67,12 +75,20 @@ class BanglaVoiceImeService : InputMethodService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var deleteRunnable: Runnable? = null
 
+    private val karMap = listOf("", "া", "ি", "ী", "ু", "ূ", "ে", "ৈ", "ো", "ৌ")
+    private val bnConsonants = setOf(
+        "ক", "খ", "গ", "ঘ", "ঙ", "চ", "ছ", "জ", "ঝ", "ঞ",
+        "ট", "ঠ", "ড", "ঢ", "ণ", "ত", "থ", "দ", "ধ", "ন",
+        "প", "ফ", "ব", "ভ", "ম", "য", "র", "ল", "শ", "ষ",
+        "স", "হ", "ড়", "ঢ়", "য়"
+    )
+
     private val bnRows = listOf(
         listOf("অ", "আ", "ই", "ঈ", "উ", "ঊ", "এ", "ঐ", "ও", "ঔ"),
         listOf("ক", "খ", "গ", "ঘ", "ঙ", "চ", "ছ", "জ", "ঝ", "ঞ"),
         listOf("ট", "ঠ", "ড", "ঢ", "ণ", "ত", "থ", "দ", "ধ", "ন"),
         listOf("প", "ফ", "ব", "ভ", "ম", "য", "র", "ল", "শ", "ষ"),
-        listOf("স", "হ", "ড়", "ঢ়", "য়", "ৎ", "্য", "ঋ", "া", "⌫")
+        listOf("স", "হ", "ড়", "ঢ়", "য়", "ৎ", "্য", "ঋ", "◌্", "⌫")
     )
 
     private val enRows = listOf(
@@ -183,6 +199,14 @@ class BanglaVoiceImeService : InputMethodService() {
         }
         rootContainer.addView(clipboardPanel)
 
+        diacriticBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        rootContainer.addView(diacriticBar)
+
         keysContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -227,10 +251,12 @@ class BanglaVoiceImeService : InputMethodService() {
                 MotionEvent.ACTION_DOWN -> {
                     vibrateTick()
                     currentInputConnection?.deleteSurroundingText(1, 0)
+                    resetBanglaHomeRow()
                     deleteRunnable?.let { mainHandler.removeCallbacks(it) }
                     val r = object : Runnable {
                         override fun run() {
                             currentInputConnection?.deleteSurroundingText(1, 0)
+                            resetBanglaHomeRow()
                             mainHandler.postDelayed(this, 55)
                         }
                     }
@@ -318,15 +344,43 @@ class BanglaVoiceImeService : InputMethodService() {
             background = roundedBg(if (isListening) Color.parseColor("#EF4444") else theme.keyColor, dp(18))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
-            setOnClickListener {
-                vibrateTick()
-                if (isListening) {
-                    continuousVoice = false
-                    stopVoiceTyping()
-                } else {
-                    continuousVoice = true
-                    startVoiceTyping()
+        }
+        var micHoldTriggered = false
+        val micHoldTask = Runnable {
+            micHoldTriggered = true
+            isVoiceHeld = true
+            continuousVoice = true
+            vibrateTick()
+            startVoiceTyping(false)
+        }
+        micBtn.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    micHoldTriggered = false
+                    mainHandler.postDelayed(micHoldTask, 220)
+                    true
                 }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(micHoldTask)
+                    if (micHoldTriggered) {
+                        isVoiceHeld = false
+                        continuousVoice = false
+                        stopVoiceTyping()
+                    } else {
+                        vibrateTick()
+                        if (isListening) {
+                            isVoiceHeld = false
+                            continuousVoice = false
+                            stopVoiceTyping()
+                        } else {
+                            isVoiceHeld = false
+                            continuousVoice = true
+                            startVoiceTyping(false)
+                        }
+                    }
+                    true
+                }
+                else -> false
             }
         }
         toolbarRow.addView(micBtn)
@@ -585,6 +639,10 @@ class BanglaVoiceImeService : InputMethodService() {
             return
         }
 
+        buildDiacriticBar()
+        bnRow1Buttons.clear()
+        bnRiButton = null
+
         val rows = when {
             layer == "sym" -> symRows
             activeLang == "en" -> enRows
@@ -592,11 +650,11 @@ class BanglaVoiceImeService : InputMethodService() {
             activeLang == "ar" -> arRows
             else -> bnRows
         }
-        val keyHeightDp = if (activeLang == "bn" && layer == "alpha") 38 else 43
+        val keyHeightDp = if (activeLang == "bn" && layer == "alpha") 43 else 46
 
-        rows.forEach { row ->
+        rows.forEachIndexed { rowIdx, row ->
             val rowLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            row.forEach { keyLabel ->
+            row.forEachIndexed { colIdx, keyLabel ->
                 if (keyLabel == "⌫") {
                     val b = ImageButton(this).apply {
                         setImageResource(R.drawable.ic_backspace)
@@ -609,34 +667,123 @@ class BanglaVoiceImeService : InputMethodService() {
                     }
                     attachHoldBackspace(b)
                     rowLayout.addView(b)
+                } else if (activeLang == "bn" && layer == "alpha" && keyLabel == "◌্") {
+                    val box = FrameLayout(this).apply {
+                        background = roundedBg(theme.keyColor, dp(6))
+                        layoutParams = LinearLayout.LayoutParams(0, dp(keyHeightDp), 1f).apply {
+                            setMargins(dp(2), dp(2), dp(2), dp(3))
+                        }
+                    }
+                    val mainTv = TextView(this).apply {
+                        text = "◌্"
+                        textSize = 21f
+                        setTextColor(theme.accentColor)
+                        gravity = Gravity.CENTER
+                        customTypeface?.let { typeface = it }
+                    }
+                    val subTv = TextView(this).apply {
+                        text = "ং"
+                        textSize = 10f
+                        setTextColor(theme.subTextColor)
+                        gravity = Gravity.TOP or Gravity.END
+                        setPadding(0, dp(2), dp(4), 0)
+                        customTypeface?.let { typeface = it }
+                    }
+                    box.addView(mainTv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                    box.addView(subTv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                    var dHold = false
+                    val dTask = Runnable {
+                        dHold = true
+                        vibrateTick()
+                        diacriticBarOpen = true
+                        buildDiacriticBar()
+                    }
+                    box.setOnTouchListener { _, ev ->
+                        when (ev.action) {
+                            MotionEvent.ACTION_DOWN -> {
+                                dHold = false
+                                mainHandler.postDelayed(dTask, 260)
+                                true
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                mainHandler.removeCallbacks(dTask)
+                                if (!dHold) {
+                                    vibrateTick()
+                                    currentInputConnection?.commitText("্", 1)
+                                    resetBanglaHomeRow()
+                                    diacriticBarOpen = true
+                                    buildDiacriticBar()
+                                }
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    rowLayout.addView(box)
                 } else {
+                    val isBnAlpha = activeLang == "bn" && layer == "alpha"
+                    val isRow1Kar = isBnAlpha && rowIdx == 0
+                    val isRiKey = isBnAlpha && rowIdx == 4 && keyLabel == "ঋ"
+                    val isTeal = isRow1Kar || isRiKey
                     val btn = Button(this).apply {
-                        val display = if (activeLang == "en" && layer == "alpha" && isShift && keyLabel.length == 1) {
-                            keyLabel.uppercase()
-                        } else keyLabel
+                        val display = when {
+                            isRow1Kar && activeConsonant != null -> activeConsonant + karMap[colIdx]
+                            isRiKey && activeConsonant != null -> activeConsonant + "ৃ"
+                            activeLang == "en" && layer == "alpha" && isShift && keyLabel.length == 1 -> keyLabel.uppercase()
+                            else -> keyLabel
+                        }
                         text = display
-                        textSize = if (keyLabel == "⇧" || keyLabel == "123") 14f else 19f
+                        textSize = if (keyLabel == "⇧" || keyLabel == "123") 15.5f else 21.5f
                         isAllCaps = false
                         customTypeface?.let { typeface = it }
                         setPadding(0, 0, 0, 0)
                         val isFn = keyLabel == "⇧" || keyLabel == "123"
-                        setTextColor(theme.textColor)
+                        setTextColor(if (isTeal) theme.accentColor else theme.textColor)
                         background = roundedBg(if (isFn) theme.fnKeyColor else theme.keyColor, dp(6))
                         layoutParams = LinearLayout.LayoutParams(0, dp(keyHeightDp), if (isFn) 1.45f else 1f).apply {
                             setMargins(dp(2), dp(2), dp(2), dp(3))
                         }
                         setOnClickListener {
                             vibrateTick()
-                            when (keyLabel) {
-                                "⇧" -> { isShift = !isShift; renderKeyboard() }
-                                "123" -> { layer = "numpad"; renderKeyboard() }
+                            if (diacriticBarOpen) {
+                                diacriticBarOpen = false
+                                buildDiacriticBar()
+                            }
+                            when {
+                                keyLabel == "⇧" -> { isShift = !isShift; renderKeyboard() }
+                                keyLabel == "123" -> { layer = "numpad"; renderKeyboard() }
+                                isRow1Kar -> {
+                                    if (activeConsonant != null) {
+                                        val k = karMap[colIdx]
+                                        if (k.isNotEmpty()) currentInputConnection?.commitText(k, 1)
+                                        resetBanglaHomeRow()
+                                    } else {
+                                        currentInputConnection?.commitText(keyLabel, 1)
+                                    }
+                                }
+                                isRiKey -> {
+                                    if (activeConsonant != null) {
+                                        currentInputConnection?.commitText("ৃ", 1)
+                                        resetBanglaHomeRow()
+                                    } else {
+                                        currentInputConnection?.commitText("ঋ", 1)
+                                    }
+                                }
                                 else -> {
                                     currentInputConnection?.commitText(display, 1)
+                                    if (isBnAlpha && bnConsonants.contains(display)) {
+                                        activeConsonant = display
+                                        updateBanglaKarRow()
+                                    } else {
+                                        resetBanglaHomeRow()
+                                    }
                                     if (isShift) { isShift = false; renderKeyboard() }
                                 }
                             }
                         }
                     }
+                    if (isRow1Kar) bnRow1Buttons.add(btn)
+                    if (isRiKey) bnRiButton = btn
                     rowLayout.addView(btn)
                 }
             }
@@ -665,12 +812,12 @@ class BanglaVoiceImeService : InputMethodService() {
         val commaChar = if (activeLang == "ar") "،" else ","
         bottomRow.addView(Button(this).apply {
             text = commaChar
-            textSize = 18f
+            textSize = 19f
             setTextColor(theme.textColor)
             background = roundedBg(theme.fnKeyColor, dp(6))
             setPadding(0, 0, 0, 0)
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 0.95f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-            setOnClickListener { vibrateTick(); currentInputConnection?.commitText(commaChar, 1) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.95f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+            setOnClickListener { vibrateTick(); currentInputConnection?.commitText(commaChar, 1); resetBanglaHomeRow() }
         })
 
         bottomRow.addView(ImageButton(this).apply {
@@ -693,14 +840,16 @@ class BanglaVoiceImeService : InputMethodService() {
         var holdTriggered = false
         val holdTask = Runnable {
             holdTriggered = true
-            continuousVoice = false
-            startVoiceTyping()
+            isVoiceHeld = true
+            continuousVoice = true
+            vibrateTick()
+            startVoiceTyping(false)
         }
         spaceBtn.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     holdTriggered = false
-                    mainHandler.postDelayed(holdTask, 350)
+                    mainHandler.postDelayed(holdTask, 220)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -708,8 +857,11 @@ class BanglaVoiceImeService : InputMethodService() {
                     if (!holdTriggered) {
                         vibrateTick()
                         currentInputConnection?.commitText(" ", 1)
-                    } else if (isListening) {
-                        stopVoiceTyping()
+                        resetBanglaHomeRow()
+                    } else {
+                        isVoiceHeld = false
+                        continuousVoice = false
+                        if (isListening) stopVoiceTyping()
                     }
                     true
                 }
@@ -721,12 +873,12 @@ class BanglaVoiceImeService : InputMethodService() {
         val dotChar = if (activeLang == "bn" || activeLang == "hi") "।" else "."
         bottomRow.addView(Button(this).apply {
             text = dotChar
-            textSize = 18f
+            textSize = 19f
             setTextColor(theme.textColor)
             background = roundedBg(theme.fnKeyColor, dp(6))
             setPadding(0, 0, 0, 0)
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 0.95f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-            setOnClickListener { vibrateTick(); currentInputConnection?.commitText(dotChar, 1) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.95f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+            setOnClickListener { vibrateTick(); currentInputConnection?.commitText(dotChar, 1); resetBanglaHomeRow() }
         })
 
         bottomRow.addView(ImageButton(this).apply {
@@ -734,11 +886,63 @@ class BanglaVoiceImeService : InputMethodService() {
             setColorFilter(theme.textColor)
             background = roundedBg(theme.fnKeyColor, dp(20))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.5f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-            setOnClickListener { vibrateTick(); currentInputConnection?.commitText("\n", 1) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.5f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+            setOnClickListener { vibrateTick(); currentInputConnection?.commitText("\n", 1); resetBanglaHomeRow() }
         })
 
         keysContainer.addView(bottomRow)
+    }
+
+    private fun updateBanglaKarRow() {
+        if (activeLang != "bn" || layer != "alpha") return
+        val baseRows = bnRows[0]
+        bnRow1Buttons.forEachIndexed { idx, btn ->
+            btn.text = if (activeConsonant != null) activeConsonant + karMap[idx] else baseRows[idx]
+        }
+        bnRiButton?.text = if (activeConsonant != null) activeConsonant + "ৃ" else "ঋ"
+    }
+
+    private fun resetBanglaHomeRow() {
+        if (diacriticBarOpen) {
+            diacriticBarOpen = false
+            diacriticBar.visibility = View.GONE
+        }
+        if (activeConsonant != null) {
+            activeConsonant = null
+            updateBanglaKarRow()
+        }
+    }
+
+    private fun buildDiacriticBar() {
+        val prefs = getSharedPreferences("kb_prefs", Context.MODE_PRIVATE)
+        val theme = ThemeRegistry.getById(prefs.getString("theme", "dark-charcoal") ?: "dark-charcoal")
+        diacriticBar.removeAllViews()
+        diacriticBar.visibility = if (diacriticBarOpen && activeLang == "bn" && layer == "alpha") View.VISIBLE else View.GONE
+        if (diacriticBar.visibility != View.VISIBLE) return
+
+        listOf("্", "ং", "ঃ", "ঁ").forEach { ch ->
+            val b = Button(this).apply {
+                text = ch
+                textSize = 20f
+                isAllCaps = false
+                setTextColor(theme.accentColor)
+                background = roundedBg(theme.keyColor, dp(8))
+                customTypeface?.let { typeface = it }
+                setPadding(dp(12), dp(2), dp(12), dp(2))
+                layoutParams = LinearLayout.LayoutParams(dp(56), dp(36)).apply { setMargins(dp(4), 0, dp(4), 0) }
+                setOnClickListener {
+                    vibrateTick()
+                    val before = currentInputConnection?.getTextBeforeCursor(1, 0)?.toString()
+                    if (!(ch == "্" && before == "্")) {
+                        currentInputConnection?.commitText(ch, 1)
+                    }
+                    diacriticBarOpen = false
+                    buildDiacriticBar()
+                    resetBanglaHomeRow()
+                }
+            }
+            diacriticBar.addView(b)
+        }
     }
 
     private fun cycleLanguage() {
@@ -748,10 +952,24 @@ class BanglaVoiceImeService : InputMethodService() {
         activeLang = list[(list.indexOf(activeLang) + 1) % list.size]
         layer = "alpha"
         isShift = false
+        activeConsonant = null
+        diacriticBarOpen = false
         renderKeyboard()
     }
 
-    private fun startVoiceTyping() {
+    private fun muteBeepTemporarily(mute: Boolean) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val dir = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
+                am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
+                am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, 0)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun startVoiceTyping(silent: Boolean = false) {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             Toast.makeText(this, "ডিভাইসে ভয়েস ইঞ্জিন পাওয়া যায়নি", Toast.LENGTH_SHORT).show()
             return
@@ -763,48 +981,57 @@ class BanglaVoiceImeService : InputMethodService() {
 
         mainHandler.post {
             try {
-                speechRecognizer?.destroy()
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {}
-                        override fun onBeginningOfSpeech() {}
-                        override fun onRmsChanged(rmsdB: Float) {}
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-                        override fun onEndOfSpeech() {}
-                        override fun onError(error: Int) {
-                            if (continuousVoice && isListening) {
-                                mainHandler.postDelayed({ if (isListening) startVoiceTyping() }, 250)
-                            } else {
-                                isListening = false
-                                voiceStatusText.visibility = View.GONE
-                                buildToolbar()
+                if (silent) {
+                    muteBeepTemporarily(true)
+                    mainHandler.postDelayed({ muteBeepTemporarily(false) }, 380)
+                }
+                if (speechRecognizer == null) {
+                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                        setRecognitionListener(object : RecognitionListener {
+                            override fun onReadyForSpeech(params: Bundle?) {}
+                            override fun onBeginningOfSpeech() {}
+                            override fun onRmsChanged(rmsdB: Float) {}
+                            override fun onBufferReceived(buffer: ByteArray?) {}
+                            override fun onEndOfSpeech() {}
+                            override fun onError(error: Int) {
+                                if ((continuousVoice || isVoiceHeld) && isListening) {
+                                    mainHandler.postDelayed({ if (isListening) startVoiceTyping(true) }, 220)
+                                } else {
+                                    isListening = false
+                                    voiceStatusText.visibility = View.GONE
+                                    buildToolbar()
+                                }
                             }
-                        }
-                        override fun onResults(results: Bundle?) {
-                            val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                            if (!spoken.isNullOrBlank()) handleSpokenText(spoken)
-                            if (continuousVoice && isListening) {
-                                mainHandler.postDelayed({ if (isListening) startVoiceTyping() }, 150)
-                            } else {
-                                isListening = false
-                                voiceStatusText.visibility = View.GONE
-                                buildToolbar()
+                            override fun onResults(results: Bundle?) {
+                                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                                if (!spoken.isNullOrBlank()) handleSpokenText(spoken)
+                                if ((continuousVoice || isVoiceHeld) && isListening) {
+                                    mainHandler.postDelayed({ if (isListening) startVoiceTyping(true) }, 120)
+                                } else {
+                                    isListening = false
+                                    voiceStatusText.visibility = View.GONE
+                                    buildToolbar()
+                                }
                             }
-                        }
-                        override fun onPartialResults(partialResults: Bundle?) {
-                            val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                            if (!p.isNullOrBlank()) voiceStatusText.text = p
-                        }
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
+                            override fun onPartialResults(partialResults: Bundle?) {
+                                val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                                if (!p.isNullOrBlank()) voiceStatusText.text = p
+                            }
+                            override fun onEvent(eventType: Int, params: Bundle?) {}
+                        })
+                    }
                 }
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (voiceMode == "en") "en-US" else "bn-BD")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 10000L)
                 }
                 speechRecognizer?.startListening(intent)
             } catch (_: Exception) {
+                muteBeepTemporarily(false)
                 isListening = false
                 voiceStatusText.visibility = View.GONE
                 buildToolbar()
