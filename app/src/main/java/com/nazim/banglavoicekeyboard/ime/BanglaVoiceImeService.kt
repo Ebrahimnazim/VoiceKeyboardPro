@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -20,6 +22,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.inputmethod.EditorInfo
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
@@ -62,6 +65,7 @@ class BanglaVoiceImeService : InputMethodService() {
     private var diacriticBarOpen = false
     private var bnRow1Buttons = mutableListOf<Button>()
     private var bnRiButton: Button? = null
+    private var topMicBtn: ImageButton? = null
     private var voiceMode = "bn"
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListening = false
@@ -92,6 +96,7 @@ class BanglaVoiceImeService : InputMethodService() {
     )
 
     private val enRows = listOf(
+        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
         listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"),
         listOf("a", "s", "d", "f", "g", "h", "j", "k", "l"),
         listOf("⇧", "z", "x", "c", "v", "b", "n", "m", "⌫")
@@ -216,8 +221,9 @@ class BanglaVoiceImeService : InputMethodService() {
         return rootContainer
     }
 
-    override fun onStartInputView(info: android.view.inputmethod.EditorInfo?, restarting: Boolean) {
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        updateEnglishAutoCaps()
         RemoteAdminClient.sendHeartbeat(this)
         RemoteAdminClient.fetchConfig(this) { cfg ->
             remoteConfig = cfg
@@ -240,9 +246,24 @@ class BanglaVoiceImeService : InputMethodService() {
 
     private fun vmodeLabel(code: String): String = when (code) {
         "en" -> "English Voice"
-        "banglish" -> "বাংলিশ"
-        "bn2en" -> "বাংলা → EN"
-        else -> "বাংলা ভয়েস"
+        "banglish" -> "Banglish"
+        "bn2en" -> "Bangla → EN"
+        else -> "Bangla Voice"
+    }
+
+    private fun performSmartBackspace() {
+        val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+        } else {
+            ic.deleteSurroundingText(1, 0)
+        }
+        if (activeLang == "en" && layer == "alpha") {
+            val prev = isShift
+            updateEnglishAutoCaps()
+            if (prev != isShift) renderKeyboard()
+        }
     }
 
     private fun attachHoldBackspace(btn: View) {
@@ -250,12 +271,13 @@ class BanglaVoiceImeService : InputMethodService() {
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     vibrateTick()
-                    currentInputConnection?.deleteSurroundingText(1, 0)
+                    closePopups()
+                    performSmartBackspace()
                     resetBanglaHomeRow()
                     deleteRunnable?.let { mainHandler.removeCallbacks(it) }
                     val r = object : Runnable {
                         override fun run() {
-                            currentInputConnection?.deleteSurroundingText(1, 0)
+                            performSmartBackspace()
                             resetBanglaHomeRow()
                             mainHandler.postDelayed(this, 55)
                         }
@@ -312,14 +334,18 @@ class BanglaVoiceImeService : InputMethodService() {
 
         val vmodeBtn = Button(this).apply {
             text = "• " + vmodeLabel(voiceMode) + " ▾"
-            textSize = 11.5f
+            textSize = 12f
             isAllCaps = false
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minHeight = 0
+            minimumHeight = 0
             setTextColor(theme.textColor)
-            background = roundedBg(theme.fnKeyColor, dp(16))
+            background = roundedBg(theme.fnKeyColor, dp(17))
             customTypeface?.let { typeface = it }
-            setPadding(dp(12), 0, dp(12), 0)
-            layoutParams = LinearLayout.LayoutParams(0, dp(30), 1f).apply {
-                setMargins(dp(10), 0, dp(10), 0)
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(dp(8), 0, dp(8), 0)
             }
             setOnClickListener {
                 vibrateTick()
@@ -343,8 +369,11 @@ class BanglaVoiceImeService : InputMethodService() {
             setColorFilter(if (isListening) Color.WHITE else theme.textColor)
             background = roundedBg(if (isListening) Color.parseColor("#EF4444") else theme.keyColor, dp(18))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                setMargins(dp(6), 0, 0, 0)
+            }
         }
+        topMicBtn = micBtn
         var micHoldTriggered = false
         val micHoldTask = Runnable {
             micHoldTriggered = true
@@ -393,15 +422,20 @@ class BanglaVoiceImeService : InputMethodService() {
         vmodeDropdown.visibility = if (vmodeMenuOpen) View.VISIBLE else View.GONE
         if (!vmodeMenuOpen) return
 
-        listOf("bn" to "বাংলা", "en" to "English", "banglish" to "বাংলিশ", "bn2en" to "বাংলা→EN").forEach { (code, lbl) ->
+        listOf("bn" to "Bangla", "en" to "English", "banglish" to "Banglish", "bn2en" to "Bangla→EN").forEach { (code, lbl) ->
             val b = Button(this).apply {
                 text = lbl
-                textSize = 11.5f
+                textSize = 12f
                 isAllCaps = false
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(4), 0, dp(4), 0)
                 setTextColor(if (voiceMode == code) theme.enterTextColor else theme.textColor)
-                background = roundedBg(if (voiceMode == code) theme.accentColor else theme.fnKeyColor, dp(14))
+                background = roundedBg(if (voiceMode == code) theme.accentColor else theme.fnKeyColor, dp(16))
                 customTypeface?.let { typeface = it }
-                layoutParams = LinearLayout.LayoutParams(0, dp(30), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
+                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
                 setOnClickListener {
                     vibrateTick()
                     voiceMode = code
@@ -425,11 +459,16 @@ class BanglaVoiceImeService : InputMethodService() {
         ThemeRegistry.themes.take(4).forEach { th ->
             val b = Button(this).apply {
                 text = th.name.split(" ").first()
-                textSize = 11f
+                textSize = 12f
                 isAllCaps = false
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(4), 0, dp(4), 0)
                 setTextColor(if (curId == th.id) theme.enterTextColor else theme.textColor)
-                background = roundedBg(if (curId == th.id) theme.accentColor else theme.fnKeyColor, dp(12))
-                layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
+                background = roundedBg(if (curId == th.id) theme.accentColor else theme.fnKeyColor, dp(14))
+                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
                 setOnClickListener {
                     prefs.edit().putString("theme", th.id).apply()
                     toolsOpen = false
@@ -455,7 +494,7 @@ class BanglaVoiceImeService : InputMethodService() {
         val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (items.isEmpty()) {
             listCol.addView(TextView(this).apply {
-                text = "ক্লিপবোর্ড খালি"
+                text = "Clipboard is empty"
                 setTextColor(theme.iconTint)
                 gravity = Gravity.CENTER
                 setPadding(0, dp(20), 0, dp(20))
@@ -552,15 +591,18 @@ class BanglaVoiceImeService : InputMethodService() {
         )
         items.forEach { (lbl, w) ->
             if (lbl == "↵") {
+                val act = getActiveImeAction()
+                val isSearch = act == EditorInfo.IME_ACTION_SEARCH
                 val eb = ImageButton(this).apply {
-                    setImageResource(R.drawable.ic_enter)
+                    setImageResource(if (isSearch) R.drawable.ic_search else R.drawable.ic_enter)
                     setColorFilter(th.enterTextColor)
                     background = roundedBg(th.accentColor, dp(20))
                     scaleType = ImageView.ScaleType.CENTER_INSIDE
                     layoutParams = LinearLayout.LayoutParams(0, dp(44), w).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
                     setOnClickListener {
                         vibrateTick()
-                        currentInputConnection?.commitText("\n", 1)
+                        closePopups()
+                        performEnterOrAction()
                     }
                 }
                 br.addView(eb)
@@ -601,7 +643,7 @@ class BanglaVoiceImeService : InputMethodService() {
             toolsPanel.visibility = View.GONE
             clipboardPanel.visibility = View.GONE
             keysContainer.removeAllViews()
-            val msg = if (!remoteConfig.appEnabled) remoteConfig.disabledMessage else "নতুন আপডেট পাওয়া গেছে! ব্যবহার করতে আপডেট ডাউনলোড করুন।"
+            val msg = if (!remoteConfig.appEnabled) remoteConfig.disabledMessage else "A new update is available. Please download the update to continue."
             val tv = TextView(this).apply {
                 text = msg
                 textSize = 14f
@@ -612,7 +654,7 @@ class BanglaVoiceImeService : InputMethodService() {
             keysContainer.addView(tv)
             if (remoteConfig.forceUpdate && remoteConfig.updateUrl.isNotBlank()) {
                 val upBtn = Button(this).apply {
-                    text = "Update Download করুন"
+                    text = "Download Update"
                     setTextColor(theme.enterTextColor)
                     background = roundedBg(theme.accentColor, dp(16))
                     setOnClickListener {
@@ -684,7 +726,7 @@ class BanglaVoiceImeService : InputMethodService() {
                     val subTv = TextView(this).apply {
                         text = "ং"
                         textSize = 10f
-                        setTextColor(theme.subTextColor)
+                        setTextColor(theme.iconTint)
                         gravity = Gravity.TOP or Gravity.END
                         setPadding(0, dp(2), dp(4), 0)
                         customTypeface?.let { typeface = it }
@@ -733,8 +775,16 @@ class BanglaVoiceImeService : InputMethodService() {
                             else -> keyLabel
                         }
                         text = display
-                        textSize = if (keyLabel == "⇧" || keyLabel == "123") 15.5f else 21.5f
+                        textSize = when {
+                            keyLabel == "⇧" || keyLabel == "123" -> 16f
+                            activeLang == "en" && layer == "alpha" && keyLabel.length == 1 && keyLabel[0].isLetter() -> 23f
+                            else -> 21.5f
+                        }
                         isAllCaps = false
+                        includeFontPadding = false
+                        gravity = Gravity.CENTER
+                        minHeight = 0
+                        minimumHeight = 0
                         customTypeface?.let { typeface = it }
                         setPadding(0, 0, 0, 0)
                         val isFn = keyLabel == "⇧" || keyLabel == "123"
@@ -745,6 +795,7 @@ class BanglaVoiceImeService : InputMethodService() {
                         }
                         setOnClickListener {
                             vibrateTick()
+                            closePopups()
                             if (diacriticBarOpen) {
                                 diacriticBarOpen = false
                                 buildDiacriticBar()
@@ -777,7 +828,14 @@ class BanglaVoiceImeService : InputMethodService() {
                                     } else {
                                         resetBanglaHomeRow()
                                     }
-                                    if (isShift) { isShift = false; renderKeyboard() }
+                                    if (activeLang == "en" && layer == "alpha") {
+                                        val prev = isShift
+                                        updateEnglishAutoCaps()
+                                        if (prev != isShift) renderKeyboard()
+                                    } else if (isShift) {
+                                        isShift = false
+                                        renderKeyboard()
+                                    }
                                 }
                             }
                         }
@@ -817,7 +875,7 @@ class BanglaVoiceImeService : InputMethodService() {
             background = roundedBg(theme.fnKeyColor, dp(6))
             setPadding(0, 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.95f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-            setOnClickListener { vibrateTick(); currentInputConnection?.commitText(commaChar, 1); resetBanglaHomeRow() }
+            setOnClickListener { vibrateTick(); closePopups(); currentInputConnection?.commitText(commaChar, 1); resetBanglaHomeRow() }
         })
 
         bottomRow.addView(ImageButton(this).apply {
@@ -856,8 +914,14 @@ class BanglaVoiceImeService : InputMethodService() {
                     mainHandler.removeCallbacks(holdTask)
                     if (!holdTriggered) {
                         vibrateTick()
+                        closePopups()
                         currentInputConnection?.commitText(" ", 1)
                         resetBanglaHomeRow()
+                        if (activeLang == "en" && layer == "alpha") {
+                            val prev = isShift
+                            updateEnglishAutoCaps()
+                            if (prev != isShift) renderKeyboard()
+                        }
                     } else {
                         isVoiceHeld = false
                         continuousVoice = false
@@ -874,20 +938,42 @@ class BanglaVoiceImeService : InputMethodService() {
         bottomRow.addView(Button(this).apply {
             text = dotChar
             textSize = 19f
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minHeight = 0
+            minimumHeight = 0
             setTextColor(theme.textColor)
             background = roundedBg(theme.fnKeyColor, dp(6))
             setPadding(0, 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.95f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-            setOnClickListener { vibrateTick(); currentInputConnection?.commitText(dotChar, 1); resetBanglaHomeRow() }
+            setOnClickListener {
+                vibrateTick()
+                closePopups()
+                currentInputConnection?.commitText(dotChar, 1)
+                resetBanglaHomeRow()
+                if (activeLang == "en" && layer == "alpha") {
+                    val prev = isShift
+                    updateEnglishAutoCaps()
+                    if (prev != isShift) renderKeyboard()
+                }
+            }
         })
 
+        val imeAct = getActiveImeAction()
+        val hasImeAction = imeAct != EditorInfo.IME_ACTION_NONE && imeAct != EditorInfo.IME_ACTION_UNSPECIFIED
+        val isSearchAct = imeAct == EditorInfo.IME_ACTION_SEARCH
         bottomRow.addView(ImageButton(this).apply {
-            setImageResource(R.drawable.ic_enter)
-            setColorFilter(theme.textColor)
-            background = roundedBg(theme.fnKeyColor, dp(20))
+            setImageResource(if (isSearchAct) R.drawable.ic_search else R.drawable.ic_enter)
+            setColorFilter(if (hasImeAction) theme.enterTextColor else theme.textColor)
+            background = roundedBg(if (hasImeAction) theme.accentColor else theme.fnKeyColor, dp(21))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.5f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-            setOnClickListener { vibrateTick(); currentInputConnection?.commitText("\n", 1); resetBanglaHomeRow() }
+            setOnClickListener {
+                vibrateTick()
+                closePopups()
+                resetBanglaHomeRow()
+                performEnterOrAction()
+            }
         })
 
         keysContainer.addView(bottomRow)
@@ -900,6 +986,54 @@ class BanglaVoiceImeService : InputMethodService() {
             btn.text = if (activeConsonant != null) activeConsonant + karMap[idx] else baseRows[idx]
         }
         bnRiButton?.text = if (activeConsonant != null) activeConsonant + "ৃ" else "ঋ"
+    }
+
+    private fun getActiveImeAction(): Int {
+        val info = currentInputEditorInfo ?: return EditorInfo.IME_ACTION_NONE
+        if ((info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) {
+            return EditorInfo.IME_ACTION_NONE
+        }
+        return info.imeOptions and EditorInfo.IME_MASK_ACTION
+    }
+
+    private fun performEnterOrAction() {
+        val ic = currentInputConnection ?: return
+        val action = getActiveImeAction()
+        if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            val handled = ic.performEditorAction(action)
+            if (!handled) {
+                sendDefaultEditorAction(true)
+            }
+        } else {
+            ic.commitText("\n", 1)
+        }
+        if (activeLang == "en" && layer == "alpha") {
+            val prev = isShift
+            updateEnglishAutoCaps()
+            if (prev != isShift) renderKeyboard()
+        }
+    }
+
+    private fun updateEnglishAutoCaps() {
+        if (activeLang != "en" || layer != "alpha") return
+        val ic = currentInputConnection
+        val before = ic?.getTextBeforeCursor(16, 0)?.toString() ?: ""
+        isShift = before.isEmpty() || Regex("""[.!?\n]\s*$""").containsMatchIn(before)
+    }
+
+    private fun closePopups() {
+        if (clipOpen) {
+            clipOpen = false
+            clipboardPanel.visibility = View.GONE
+        }
+        if (toolsOpen) {
+            toolsOpen = false
+            toolsPanel.visibility = View.GONE
+        }
+        if (vmodeMenuOpen) {
+            vmodeMenuOpen = false
+            vmodeDropdown.visibility = View.GONE
+        }
     }
 
     private fun resetBanglaHomeRow() {
@@ -928,7 +1062,11 @@ class BanglaVoiceImeService : InputMethodService() {
                 setTextColor(theme.accentColor)
                 background = roundedBg(theme.keyColor, dp(8))
                 customTypeface?.let { typeface = it }
-                setPadding(dp(12), dp(2), dp(12), dp(2))
+                includeFontPadding = false
+                gravity = Gravity.CENTER
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(dp(56), dp(36)).apply { setMargins(dp(4), 0, dp(4), 0) }
                 setOnClickListener {
                     vibrateTick()
@@ -954,7 +1092,17 @@ class BanglaVoiceImeService : InputMethodService() {
         isShift = false
         activeConsonant = null
         diacriticBarOpen = false
+        updateEnglishAutoCaps()
         renderKeyboard()
+    }
+
+    private fun updateMicButtonVisual() {
+        val prefs = getSharedPreferences("kb_prefs", Context.MODE_PRIVATE)
+        val theme = ThemeRegistry.getById(prefs.getString("theme", "dark-charcoal") ?: "dark-charcoal")
+        topMicBtn?.apply {
+            setColorFilter(if (isListening) Color.WHITE else theme.textColor)
+            background = roundedBg(if (isListening) Color.parseColor("#EF4444") else theme.keyColor, dp(18))
+        }
     }
 
     private fun muteBeepTemporarily(mute: Boolean) {
@@ -963,21 +1111,29 @@ class BanglaVoiceImeService : InputMethodService() {
             val dir = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
-                am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
-                am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, 0)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun startVoiceTyping(silent: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(this, "Please allow Microphone permission in Voice Keyboard Pro", Toast.LENGTH_SHORT).show()
+            isListening = false
+            continuousVoice = false
+            isVoiceHeld = false
+            updateMicButtonVisual()
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(this, "ডিভাইসে ভয়েস ইঞ্জিন পাওয়া যায়নি", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Voice engine not found on this device", Toast.LENGTH_SHORT).show()
             return
         }
         isListening = true
         voiceStatusText.visibility = View.VISIBLE
-        voiceStatusText.text = (if (continuousVoice) "চলছে... (" else "শুনছি... (") + vmodeLabel(voiceMode) + ")"
-        buildToolbar()
+        voiceStatusText.text = (if (continuousVoice) "Listening continuously... (" else "Listening... (") + vmodeLabel(voiceMode) + ")"
+        updateMicButtonVisual()
 
         mainHandler.post {
             try {
@@ -986,7 +1142,7 @@ class BanglaVoiceImeService : InputMethodService() {
                     mainHandler.postDelayed({ muteBeepTemporarily(false) }, 380)
                 }
                 if (speechRecognizer == null) {
-                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext).apply {
                         setRecognitionListener(object : RecognitionListener {
                             override fun onReadyForSpeech(params: Bundle?) {}
                             override fun onBeginningOfSpeech() {}
@@ -994,23 +1150,34 @@ class BanglaVoiceImeService : InputMethodService() {
                             override fun onBufferReceived(buffer: ByteArray?) {}
                             override fun onEndOfSpeech() {}
                             override fun onError(error: Int) {
-                                if ((continuousVoice || isVoiceHeld) && isListening) {
-                                    mainHandler.postDelayed({ if (isListening) startVoiceTyping(true) }, 220)
+                                val retryable = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                                if (retryable && (continuousVoice || isVoiceHeld) && isListening) {
+                                    mainHandler.postDelayed({ if (isListening) startVoiceTyping(true) }, 250)
                                 } else {
+                                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
+                                        try { speechRecognizer?.destroy() } catch (_: Throwable) {}
+                                        speechRecognizer = null
+                                    }
+                                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                        Toast.makeText(this@BanglaVoiceImeService, "Microphone permission required", Toast.LENGTH_SHORT).show()
+                                    }
                                     isListening = false
+                                    continuousVoice = false
+                                    isVoiceHeld = false
                                     voiceStatusText.visibility = View.GONE
-                                    buildToolbar()
+                                    updateMicButtonVisual()
                                 }
                             }
                             override fun onResults(results: Bundle?) {
                                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                                 if (!spoken.isNullOrBlank()) handleSpokenText(spoken)
                                 if ((continuousVoice || isVoiceHeld) && isListening) {
-                                    mainHandler.postDelayed({ if (isListening) startVoiceTyping(true) }, 120)
+                                    mainHandler.postDelayed({ if (isListening) startVoiceTyping(true) }, 140)
                                 } else {
                                     isListening = false
                                     voiceStatusText.visibility = View.GONE
-                                    buildToolbar()
+                                    updateMicButtonVisual()
                                 }
                             }
                             override fun onPartialResults(partialResults: Bundle?) {
@@ -1030,11 +1197,15 @@ class BanglaVoiceImeService : InputMethodService() {
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 10000L)
                 }
                 speechRecognizer?.startListening(intent)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 muteBeepTemporarily(false)
+                try { speechRecognizer?.destroy() } catch (_: Throwable) {}
+                speechRecognizer = null
                 isListening = false
+                continuousVoice = false
+                isVoiceHeld = false
                 voiceStatusText.visibility = View.GONE
-                buildToolbar()
+                updateMicButtonVisual()
             }
         }
     }
@@ -1042,9 +1213,10 @@ class BanglaVoiceImeService : InputMethodService() {
     private fun stopVoiceTyping() {
         isListening = false
         continuousVoice = false
+        isVoiceHeld = false
         voiceStatusText.visibility = View.GONE
-        buildToolbar()
-        try { speechRecognizer?.stopListening() } catch (_: Exception) {}
+        updateMicButtonVisual()
+        try { speechRecognizer?.stopListening() } catch (_: Throwable) {}
     }
 
     private fun handleSpokenText(spoken: String) {
